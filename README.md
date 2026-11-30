@@ -56,6 +56,11 @@ verifier drop any finding it cannot prove from `file:line` evidence.
 
 - Local mode (`/deep-review`, no argument): uncommitted plus unpushed work, before you push.
 - PR mode (`/deep-review <number|url>`): the PR head, with prior review threads reconciled per SHA.
+- Levels (`--level low|medium|high`): low is a fast pass (direct callers, no verifier, CI status
+  only), medium is the default (one hop of callers plus siblings, verifier only when a P1 or P2 is
+  found, targeted tests), high is the full blast radius. Picked from the diff's size and risk when
+  omitted; risky areas (migrations, money, auth, tenancy, transactions, concurrency) always go high.
+- `--since <sha>` reviews only what changed after that commit, for later review rounds.
 
 Repo-specific traps are read from `.claude/review-traps.md` in the reviewed repo (shared) and
 `~/.claude/review-traps/<repo-name>.md` (private), when present.
