@@ -3,9 +3,9 @@
 A Claude Code skill for handling review feedback on a GitLab MR or a GitHub PR.
 
 A review bot leaves comments. Some are already fixed, some are real, some are stale or wrong. This
-skill decides which is which by reading the current code, fixes what is real, runs a cold `/code-review`
-pass on top, cleans up the comments in the touched files, then commits, pushes, and replies on the
-threads.
+skill decides which is which by reading the current code, checks each real finding against the base
+branch so only regressions get fixed here, runs a cold review on top, cleans up the comments in the
+touched files, then commits, pushes, replies on the threads, and brings the PR description up to date.
 
 ## Install
 
@@ -22,17 +22,26 @@ With no URL, the skill derives the target from the current branch.
 ## Flow
 
 1. Resolve the target (URL, or the MR/PR for the current branch)
-2. Pull every thread, paginated, dropping system notes and resolved threads
-3. Verify each comment against the code on the current branch: already handled / valid / not valid
-4. Fix what is real, root cause over symptom, with every new check seen failing before the fix lands
-5. Run `code-review` over the same branch, before committing, and fix what it confirms
+2. Pull every open thread, paginated, keeping only those whose last comment is not yours
+3. Verify each comment against the code on the current branch: already handled / valid / not valid,
+   then check each valid one against the base branch: regression (fix) / pre-existing (ticket) /
+   not a regression (reply)
+4. Fix the regressions at the root, with every new check seen failing first, and run every test layer
+   the change touches (unit, integration, typecheck, lint) compared against the parent
+5. Run a cold review over the same branch before committing (`deep-review` if installed, else
+   `/code-review`), and put its findings through the same base-branch check
 6. Clean up the comments in every file the branch touched
-7. Commit
-8. Push, then reply on each thread citing the pushed SHA
-9. Report grouped by verdict
+7. Commit and push; merge the base in rather than rebase on squash-only repos
+8. Reply on each thread citing the pushed SHA or the ticket
+9. Update the PR description (tests, counts, proof, follow-up tickets) and, if wanted, the ticket
+10. Report grouped by verdict
 
 Replies come after the push. A reply citing a SHA nobody can open is worse than no reply.
 Resolving threads stays a human decision.
+
+Review bots produce a new round on every push. The base-branch check is the stop rule: fix only what
+the branch made worse, ticket what the base already does, push once per round, and hand over to a human
+approver once the regression list is empty.
 
 Stacked MRs are handled explicitly: when a chained branch gets a finding on a file its parent owns, the
 fix is committed on the parent, then merged forward, so both MRs carry it.

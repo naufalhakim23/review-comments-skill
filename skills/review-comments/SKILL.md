@@ -1,6 +1,6 @@
 ---
 name: review-comments
-description: Pull review comments from a GitLab MR or GitHub PR, verify each one against the current code, fix what is real, clean up the comments in the touched files, then commit, push, and reply on the threads. Use when the user says "check the MR comments", "handle the PR review", or pastes an MR/PR URL with review feedback on it. Also runs /code-review over the same branch to catch what the bot missed. Distinct from /code-review, which reviews a diff from scratch and leaves no replies.
+description: Pull review comments from a GitLab MR or GitHub PR, verify each one against the current code, fix what is real, clean up the comments in the touched files, then commit, push, and reply on the threads. Use when the user says "check the MR comments", "handle the PR review", or pastes an MR/PR URL with review feedback on it. Checks each valid finding against the base branch so only regressions are fixed and pre-existing defects are ticketed, runs a cold review (deep-review or /code-review) over the same branch to catch what the bot missed, and updates the PR description after the push. Distinct from /code-review, which reviews a diff from scratch and leaves no replies.
 ---
 
 # Review comments — verify, fix, commit, push, reply
@@ -24,9 +24,13 @@ glab mr list --source-branch "$(git branch --show-current)"
 ```
 
 ```bash
-# GitHub: gh resolves {owner}/{repo} from the checkout
-gh pr view --json number,title,url
+# GitHub: gh resolves {owner}/{repo} from the checkout for REST, but GraphQL needs them spelled out
+gh pr view --json number,title,url,baseRefName,headRefOid
+gh repo view --json nameWithOwner -q .nameWithOwner
 ```
+
+Take the owner and name from `gh repo view`, never from the directory name or memory. A fork, a renamed
+org, or a monorepo checkout makes the guess wrong, and the GraphQL query then fails or reads another repo.
 
 `gh pr view --comments` shows only the conversation tab. Inline review comments, the ones that matter
 here, live on a different endpoint and are fetched in the next step.
@@ -37,7 +41,7 @@ lands in the session, and do not try to work around it.
 **Check what the MR targets.** A stack of tickets often ships as a chain: MR A into `main`, MR B into
 A's branch, MR C into B's. `glab mr list` prints it as `(target) ← (source)`; `gh pr view --json baseRefName`
 gives the same thing. In a chain, the branch under review contains its parents' commits, so both the bot
-and `/code-review` will flag files that belong to a parent ticket. **Fix a file on the branch that owns
+and the cold review in step 5 will flag files that belong to a parent ticket. **Fix a file on the branch that owns
 it, then merge forward** — commit on the parent, push it so the parent's own MR carries the fix, then
 merge the parent into the child and push that too. Fixing a parent's file inside the child's MR hides
 the change from the reviewers who asked for it and leaves the parent shipping the bug.
@@ -86,13 +90,32 @@ gh api --paginate "repos/{owner}/{repo}/pulls/<n>/comments?per_page=100" \
   -q '.[] | [(.in_reply_to_id // .id), .path, .line, .user.login, (.body[0:800])] | @tsv'
 ```
 
-REST does not expose whether a thread is resolved. When that matters, ask GraphQL instead:
+REST does not expose whether a thread is resolved or outdated, so on a PR with more than one review
+round, use GraphQL. It returns each thread with all its comments, which gives the filter that actually
+matters on later rounds: **a thread needs work when its last comment is not yours.** A thread you
+already answered is not a new finding, even if the bot's summary repeats it.
 
 ```bash
+ME=$(gh api user -q .login)
 gh api graphql -f query='
 { repository(owner:"O", name:"R") { pullRequest(number:N) {
-    reviewThreads(first:100) { nodes { isResolved comments(first:1) { nodes { id path line body } } } } } } }'
+    reviewThreads(first:100) { nodes { isResolved isOutdated
+      comments(first:50) { nodes { databaseId path line originalLine author{login} createdAt body } } } } } } }' \
+| python3 -c "
+import json,sys
+me='$ME'
+for t in json.load(sys.stdin)['data']['repository']['pullRequest']['reviewThreads']['nodes']:
+    cs=t['comments']['nodes']
+    if t['isResolved'] or cs[-1]['author']['login']==me: continue
+    c=cs[0]
+    print('===', c['databaseId'], c['path'], c['line'] or c['originalLine'], 'outdated' if t['isOutdated'] else '')
+    print(c['body'].split('<details>')[0][:1200])
+"
 ```
+
+Read the bot's round summary too (`gh api repos/O/R/pulls/N/reviews`): it names the commit it reviewed
+and often states claims about the ticket or the base branch that no inline thread carries. A summary
+written against an older SHA than the branch head describes code that may no longer exist.
 
 Keep the **discussion id** (GitLab) or the **root comment id** (GitHub) for every thread. Replying
 needs it, and losing it means re-fetching.
@@ -109,11 +132,39 @@ One verdict per thread, and it has to come from reading files on the current bra
   (`git log -S'<changed thing>' --oneline`) so the reply can cite it.
 - **Valid** — reproduce the reasoning in the actual code. Trace the callers, not just the flagged line;
   a comment pointing at line N is often a symptom of something one file over.
-- **Not valid** — stale reference, pre-existing behaviour, or the bot misread control flow. Say which,
+- **Not valid** — stale reference, or the bot misread control flow. Say which,
   in one sentence.
 
 Bots hedge in both directions: they invent races that cannot happen, and they also flag real ones with
 the wrong file attached. Neither the severity label nor the confidence wording is evidence.
+
+### Then check every valid finding against the base branch
+
+A finding can be real and still not belong to this MR. Before fixing, read the same code on the base
+branch (`git show origin/<base>:<path>`, or a worktree at `origin/<base>`) and walk the bot's scenario
+through it. Bots often say "the previous check did X"; that is a claim about the base, so verify it the
+same way as any other claim. Then sort the finding:
+
+| Base branch | Verdict | Action |
+|---|---|---|
+| Passes, branch fails | **Regression** | Fix it in this MR |
+| Fails the same way | **Pre-existing** | Ticket it, reply "also on base, tracked in X", no code change here |
+| Fails worse, or the branch only narrows it | **Not a regression** | Reply with the comparison, ticket the remaining gap if it matters |
+
+Check the tracker for an existing ticket before filing one. In the reply, quote the base line that shows
+the behaviour, so the reviewer can check it without rerunning your analysis.
+
+When the fix for a regression also closes a pre-existing defect at the same root (one shared function,
+one predicate), fix the root and say so. That is cheaper than a ticket plus a later change to the same
+lines.
+
+### The review loop has a stop rule
+
+Every push triggers a fresh bot review, and each fix exposes the next edge case. When rounds keep coming,
+the base-branch check above is what ends the loop: fix only regressions, ticket the rest, push once per
+round, and when several findings share one root cause, land one structural fix for the family instead of
+one patch per comment. When the regression list is empty, tell the user it is time for a human approval
+rather than another round.
 
 ## 4. Fix what is real
 
@@ -125,7 +176,23 @@ claiming anything. A fix nobody ran is not a fix.
 rerun that one example, confirm it goes red, `git stash pop`. A green test proves nothing about whether
 it guards anything: an unrelated filter upstream can hide the bug so the test passes either way, and you
 ship a fix with a test that would never have caught it. When the check stays green with the fix stashed,
-the setup is wrong — widen it until the real defect is what the assertion depends on.
+the setup is wrong — widen it until the real defect is what the assertion depends on. Keep the failing
+assertion text (`Expected: X, Received: Y`); it goes in the PR description as the proof.
+
+**Run every test layer the change touches, not only the one the new test lives in.** A fix verified by
+its integration test can still break a unit test that pinned the old behaviour, and that only shows up
+as red CI after the push, which costs a round. Before committing, run the touched package's unit tests,
+the affected integration scenarios, typecheck, and lint. When a test you did not write fails, rerun it
+on the parent commit: if it fails there too it is not yours, say so; if it passes there, your change
+broke it, and a changed expectation needs the same scrutiny as a code fix.
+
+Lint and typecheck count as passing only against the parent. Compare warning and error counts before
+and after (`git stash`, run, `git stash pop`) rather than reading "16 warnings" as fine or broken.
+
+Database-backed integration suites often share one local Postgres. Run them serially (`jest -i`,
+`go test -p 1`, or the repo's equivalent) for a verdict: a parallel run fails on connection limits and
+unset env, and those failures look like regressions. Report which failures are environmental, with the
+error that shows it.
 
 **Sweep for the same defect before committing.** A fix you just applied is a pattern, and the same
 pattern usually has siblings. Grep the branch for them (`rg '<the thing you removed>'`) and decide each
@@ -135,14 +202,25 @@ it too, and finding out from the next review round costs a whole cycle.
 If a comment is valid but the fix is genuinely out of scope for this MR, do the in-scope part, and say
 plainly in the reply what is deferred and why. Do not silently shrink the work.
 
-## 5. Run /code-review on top, before committing
+## 5. Run a cold review on top, before committing
 
-Once the thread fixes are in the working tree but before anything is committed, invoke the
-`code-review` skill over the same branch. Claude Code's built-in one if it is there, otherwise the
-`code-review` skill bundled in this plugin. It reads the diff cold and finds what a comment-driven pass
-cannot: the bot only flags what it noticed.
+Once the thread fixes are in the working tree but before anything is committed, review the whole
+branch, not just your fixes. The bot only flags what it noticed, and a diff-only read misses the
+caller that now gets different behaviour and the sibling path that was not touched.
 
-Treat its output exactly like a bot comment — verify each finding against the code before acting.
+Pick the deepest review available, in this order:
+
+1. A caller-tracing review skill if one is installed (for example `deep-review`): it reads every
+   caller of the changed contracts, checks the siblings, reconciles prior threads per SHA, and has a
+   clean-context verifier drop findings it cannot prove. Use it on any MR past its second review round
+   or with more than a few hundred changed lines.
+2. Claude Code's built-in `/code-review`.
+3. The `code-review` skill bundled in this plugin.
+
+If the user explicitly asked for a particular review skill, run that one.
+
+Treat its output exactly like a bot comment — verify each finding against the code before acting, and
+put each confirmed one through the base-branch check in step 3 too.
 Findings it confirms that no thread covers are yours to fix or to raise with the user; do not post them
 back as MR comments unless the user asks.
 
@@ -152,7 +230,7 @@ at once. One review cycle, one commit, one push, one round of replies.
 ## 6. Clean the comments in the code you touched
 
 Before committing, reread every comment in the files this branch created or changed, the ones from
-the thread fixes, the ones from the /code-review fixes, and the ones from earlier passes on the same
+the thread fixes, the ones from the cold-review fixes, and the ones from earlier passes on the same
 branch:
 
 - **Unnecessary → delete.** A comment restating what the line already says is noise. Keep the *why*,
@@ -184,6 +262,25 @@ readable on its own. Rerun the suite on the child after the merge before quoting
 Replies come *after* the push, never before. A reply citing a SHA nobody can open is worse than no
 reply.
 
+### Bringing the base branch in
+
+When the MR is behind or conflicting, check how the repo merges before choosing:
+
+```bash
+gh api repos/O/R -q '"squash=\(.allow_squash_merge) merge=\(.allow_merge_commit) rebase=\(.allow_rebase_merge)"'
+git rev-list --left-right --count origin/<base>...HEAD     # behind / ahead
+git merge-tree --write-tree --name-only HEAD origin/<base>  # conflicts, without touching the tree
+```
+
+On a squash-only repo the branch history is thrown away at merge time, so a rebase buys nothing and
+costs a lot: it rewrites every SHA already quoted in thread replies, needs a force push, and replays
+conflicts once per commit. Merge the base in instead, unless the user or the repo's contributing guide
+says otherwise.
+
+A conflict between your change and a new base change to the same lines is two invariants, not two
+versions of one. Read what the base change protects (its commit, ticket, and tests) and write the
+resolution so both hold, then run the base change's tests as well as yours before pushing.
+
 ## 8. Reply on the thread
 
 ```bash
@@ -201,17 +298,33 @@ Reply style — condensed, humanized, engineer to engineer:
   the whole file.
 - Valid and fixed: what the fix does and the one constraint that shaped it. That constraint is the part
   a reviewer actually needs.
+- Pre-existing: "This also happens on <base>, tracked in X." Then the base line that shows it, and
+  why the fix belongs in its own change. Not a refusal, a routing decision.
+- Not a regression: the comparison with the base in one sentence, and the ticket for what remains.
 - Not valid: the reason, once. No lecture, no "great catch".
 - No emoji, no severity theatre, no restating the comment back at the author. No em dashes.
 
 Resolving threads is the user's call. Ask before flipping `resolved=true` on anything.
 
-## 9. Report back
+## 9. Close out the round
 
-Group by verdict (already handled / fixed now / not valid), one line each, with SHAs. List the
-/code-review findings separately, since no thread covers them and the reviewer will not see them
-explained anywhere else. Then state what you actually ran to verify, and what the comment pass
-deleted or collapsed.
+The threads are not the only record a reviewer reads. After the replies:
+
+- **Update the MR/PR description** when this round changed behaviour, tests, or open questions: the
+  summary bullet for the new behaviour, the test list and counts, the red-then-green proof, and every
+  ticket filed this round under open questions or follow-ups. A description that still lists last
+  round's counts tells the reviewer the tests were not rerun.
+- **Comment on the ticket** if the user wants the tracker kept current: what was fixed (with SHAs),
+  what was ticketed instead, and anything still blocking.
+- Ask before editing either if the user has not said they want it; the description is theirs.
+
+## 10. Report back
+
+Group by verdict (already handled / fixed now / pre-existing / not a regression / not valid), one line
+each, with SHAs and ticket ids. List the cold-review findings separately, since no thread covers them
+and the reviewer will not see them explained anywhere else. Then state what you actually ran to verify
+(exact commands and results, including what failed for environmental reasons), and what the comment
+pass deleted or collapsed.
 
 If the user held the push back, say the SHAs are local and the replies are unsent, so nothing is quietly
 half-done.
