@@ -1,6 +1,6 @@
 ---
 name: deep-review
-description: Deep, evidence-backed code review that reads past the diff. Traces every caller of changed code, checks the change against its stated intent (ticket, commits, PR body), hunts the failure classes that actually hurt production (atomicity, concurrency, swallowed errors, sibling paths), and drops any finding a clean-context verifier cannot prove from file:line evidence. Two modes, local (no argument, reviews uncommitted plus unpushed work before you push) and PR (a PR number or URL, reads prior review threads per SHA and reports open/closed dispositions). Use when the user says "deep review", "review before I push", "review this PR deeply", or invokes /deep-review. Heavier than /code-review, which reads the diff only; lighter than a review that runs the app.
+description: Deep, evidence-backed code review that reads past the diff. Traces every caller of changed code, checks the change against its stated intent (ticket, commits, PR body), hunts the failure classes that actually hurt production (atomicity, concurrency, swallowed errors, sibling paths), and drops any finding a clean-context verifier cannot prove from file:line evidence. Three levels (low for a fast pass, medium by default, high for the full blast radius), picked from the diff's size and risk unless given. Two modes, local (no argument, reviews uncommitted plus unpushed work before you push) and PR (a PR number or URL, reads prior review threads per SHA and reports open/closed dispositions). Use when the user says "deep review", "review before I push", "review this PR deeply", or invokes /deep-review. Heavier than /code-review, which reads the diff only; lighter than a review that runs the app.
 ---
 
 # Deep review
@@ -21,10 +21,46 @@ compression breaks the chain. Terse is fine for the summary line, not for the fi
 | (none) | local | uncommitted changes plus commits not on the base branch |
 | `<number>` or PR URL | PR | the PR's head SHA |
 | `--base <ref>` | local | override the base (default: `origin/HEAD`, else `origin/main`) |
+| `--level low\|medium\|high` | either | how deep to go; picked automatically when omitted (see Levels) |
+| `--since <sha>` | either | review only what changed after `<sha>` (a later review round); callers are still traced in the full tree |
 | `--post` | PR | after showing the report, post it to the PR (asks first) |
-| `--quick` | either | skip the verifier subagent (for small diffs only) |
+| `--quick` | either | alias for `--level low`, kept for old habits |
+
+## Levels
+
+Most of the cost is in three places: tracing callers far out, the clean-context verifier, and running
+tests. Reading the diff is cheap. The level decides how much of those three to do.
+
+| | low | medium | high |
+|---|---|---|---|
+| Changed functions read in full | yes | yes | yes |
+| Callers traced | direct callers | one hop out, plus sibling paths | every caller, multi-hop, all siblings |
+| PR body and ticket claims checked | no | yes | yes |
+| Base-branch label | P1 only | every finding | every finding |
+| Prior threads reconciled (PR mode) | no | yes | yes |
+| Verifier subagent | none | only when a P1 or P2 is found | always |
+| Tests | CI status only | targeted tests | targeted tests, lint and type parity with the parent |
+
+**Picking the level when none is given.** Size the diff (`git diff --shortstat <base>...HEAD`, or
+`<since>..HEAD`) and look at what it touches:
+
+- **low**: docs, comments, config, tests only, or under about 50 changed lines of code.
+- **medium**: everything else, the default.
+- **high**: over about 400 changed lines, or any change to a migration or schema, money or price
+  calculation, auth, permissions or tenant scoping, a transaction boundary, locking or concurrency, a
+  queue or webhook consumer, or a public API contract. Risk beats size: a 10-line change to a tenant
+  filter is high.
+
+Say the level and why in the first line of the report, so the author can ask for another one.
+
+**Escalate mid-review, never de-escalate.** If a low pass finds a P1 or touches a risk area the size
+check missed, finish at medium. If a medium pass finds a P1 whose chain crosses more than one hop,
+trace that chain at high depth. Low is a quick look before pushing; it does not stand in for the review
+before a merge, because the bugs that hurt most usually sit one caller away from the diff.
 
 ## Phase 1: Intent
+
+At low, read the commit subjects and skip the rest of this phase.
 
 Find out what the change is supposed to do before judging how it does it. A review without intent can
 only find crashes; a review with intent finds "this does not do what it says."
@@ -39,7 +75,7 @@ Write down: the stated goal, the explicit claims, and the acceptance criteria if
 
 ## Phase 2: Prior review state (PR mode)
 
-Pull everything already said so the review builds on it instead of repeating it.
+Skipped at low. Pull everything already said so the review builds on it instead of repeating it.
 
 GitHub shown; on GitLab use the `glab api` equivalents (`merge_requests/<n>/discussions`).
 
@@ -55,7 +91,8 @@ current head as **closed** (cite the commit and line that fixed it), **still ope
 
 ## Phase 3: Map the change and its blast radius
 
-This phase is what separates this skill from a diff read. Do not skip it to save time.
+This phase is what separates this skill from a diff read. The level sets how far steps 5 and 6 go; do
+not skip the phase itself to save time.
 
 1. **Read the repo's own rules first.** `CLAUDE.md`, `AGENTS.md`, and any docs they point to that
    cover the touched area (testing guide, migration guide, architecture). The repo's written rules are
@@ -63,7 +100,8 @@ This phase is what separates this skill from a diff read. Do not skip it to save
    reviewed repo (shared with the team, committed), and `~/.claude/review-traps/<repo-name>.md` (private
    notes that should not live in the repo). A trap that shipped a bug before is the cheapest finding to
    check.
-2. **Get the diff.** Local: `git diff <merge-base>` (committed and uncommitted together, plus
+2. **Get the diff.** With `--since`, the diff is `<since>..HEAD`; everything else still reads the full
+   tree. Local: `git diff <merge-base>` (committed and uncommitted together, plus
    `git status --porcelain` for untracked files). PR: check out the head in a worktree
    (`git worktree add /tmp/... <sha>`) or work from `gh pr diff` and read files at the head ref.
 3. **Read every changed function in full**, not just the hunk. Read its enclosing class or module.
@@ -71,11 +109,11 @@ This phase is what separates this skill from a diff read. Do not skip it to save
    key, or event payload, write one line: what it did before, what it does now. Contract changes that
    look like refactors are where most bugs hide (one INSERT became N, sync became async, throws became
    returns null, a field became optional).
-5. **Trace every caller** of each changed contract (`grep`, LSP references). For each caller record:
+5. **Trace the callers** of each changed contract (`grep`, LSP references), as deep as the level says. For each caller record:
    is it inside a transaction, how does it handle errors, what input sizes can reach it, is it on a
    hot path. A caller that the change silently breaks is a finding even if the caller is not in the
    diff.
-6. **Find the siblings.** Search for code that does the same job by a different path (the import path
+6. **Find the siblings** (medium and high). Search for code that does the same job by a different path (the import path
    next to the bulk path, the v1 handler next to v2, the public endpoint next to the dashboard one).
    If the change fixes a bug in one, check whether the others have the same bug.
 
@@ -96,7 +134,7 @@ Severity:
 Do not report style, formatting, or naming preferences unless the name actively misleads. Do not
 report "consider adding" without a concrete failure it would prevent.
 
-For every finding, check the base branch as well (`git show origin/<base>:<path>`). If the base
+At medium and high, for every finding, check the base branch as well (`git show origin/<base>:<path>`). If the base
 already fails the same way, label it **pre-existing**: still report it, but the author can file it
 instead of fixing it in this change. A review that mixes regressions with old debt makes a PR look
 worse than it is and drags review rounds out.
@@ -109,11 +147,13 @@ Every finding must have:
 - **Evidence**: the lines that prove each hop. If a hop is inferred, say so.
 - **Fix**: the smallest change that closes it, and where it belongs (prefer the shared function all
   callers route through over patching one caller).
-- **Base**: regression, or pre-existing on the base branch, with the base line that shows it.
+- **Base**: regression, or pre-existing on the base branch, with the base line that shows it (P1 only
+  at low).
 
 ## Phase 5: Verify (clean context)
 
-Unless `--quick`, spawn one `general-purpose` subagent with no conversation history. Give it the
+At high always, and at medium when at least one P1 or P2 survived Phase 4, spawn one `general-purpose`
+subagent with no conversation history. Skip it at low. Give it the
 repo path, the SHA, and the findings list (location, scenario, evidence, nothing else). Prompt:
 
 > You are verifying code review findings. Each one is presumed wrong until you prove it from the code.
@@ -128,8 +168,10 @@ sees what was ruled out. Keep PLAUSIBLE ones labelled as such.
 
 ## Phase 6: Tests
 
-State plainly whether tests were run. In local mode, if the repo has a fast targeted command for the
-touched package, run the tests that cover the changed code and report the exact command and result.
+State plainly whether tests were run. At low, report CI status only. At medium and high, in local mode,
+if the repo has a fast targeted command for the touched package, run the tests that cover the changed
+code and report the exact command and result. At high, also compare lint and typecheck counts with the
+parent commit.
 Do not run the full suite or anything that needs production access. In PR mode, report CI status from
 `gh pr checks <n>`, and when the PR's branch is checked out locally, run the targeted tests too. A red
 check on a file the PR does not touch belongs to the base; say so, with the failing line.
@@ -138,7 +180,7 @@ check on a file the PR does not touch belongs to the base; say so, with the fail
 
 ```markdown
 ## Deep review: <title or branch>
-**Mode:** local | PR #<n>  **SHA:** `<short>`  **Base:** `<ref>`
+**Mode:** local | PR #<n>  **Level:** low | medium | high (<why>)  **SHA:** `<short>`  **Base:** `<ref>`
 
 ### Summary
 <3-6 sentences: what the change does, whether it meets its stated intent, the main risk.>
