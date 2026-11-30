@@ -212,12 +212,22 @@ Pick the deepest review available, in this order:
 
 1. A caller-tracing review skill if one is installed (the `deep-review` plugin in this marketplace): it reads every
    caller of the changed contracts, checks the siblings, reconciles prior threads per SHA, and has a
-   clean-context verifier drop findings it cannot prove. Use it on any MR past its second review round
-   or with more than a few hundred changed lines.
+   clean-context verifier drop findings it cannot prove.
 2. Claude Code's built-in `/code-review`.
 3. The `code-review` skill bundled in this plugin.
 
-If the user explicitly asked for a particular review skill, run that one.
+If the user explicitly asked for a particular review skill or level, run that one.
+
+With `deep-review`, pick the level by round, so later rounds stay cheap without skipping review:
+
+| Round | Level | Scope |
+|---|---|---|
+| First pass on the MR | `high` | the whole branch |
+| Later rounds | `medium` | `--since <SHA the last review covered>`, callers still traced in the full tree |
+| Docs, comments or tests only this round | `low` | `--since <that SHA>` |
+
+Let deep-review raise the level itself when the round touches a risk area or finds a P1; that rule
+lives in the skill, not here.
 
 Treat its output exactly like a bot comment — verify each finding against the code before acting, and
 put each confirmed one through the base-branch check in step 3 too.
