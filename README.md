@@ -12,6 +12,7 @@ touched files, then commits, pushes, replies on the threads, and brings the PR d
 ```
 /plugin marketplace add naufalhakim23/review-comments-skill
 /plugin install review-comments@review-comments-marketplace
+/plugin install deep-review@review-comments-marketplace   # optional, used by step 5 when present
 ```
 
 ## Use
@@ -45,6 +46,19 @@ approver once the regression list is empty.
 
 Stacked MRs are handled explicitly: when a chained branch gets a finding on a file its parent owns, the
 fix is committed on the parent, then merged forward, so both MRs carry it.
+
+## deep-review
+
+A separate plugin in this marketplace, usable on its own. It reviews a change past its diff: it traces
+every caller of the changed contracts, checks sibling paths, holds the PR body's claims to the code,
+labels each finding as a regression or pre-existing on the base branch, and has a clean-context
+verifier drop any finding it cannot prove from `file:line` evidence.
+
+- Local mode (`/deep-review`, no argument): uncommitted plus unpushed work, before you push.
+- PR mode (`/deep-review <number|url>`): the PR head, with prior review threads reconciled per SHA.
+
+Repo-specific traps are read from `.claude/review-traps.md` in the reviewed repo (shared) and
+`~/.claude/review-traps/<repo-name>.md` (private), when present.
 
 ## Requirements
 

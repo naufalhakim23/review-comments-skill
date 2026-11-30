@@ -210,7 +210,7 @@ caller that now gets different behaviour and the sibling path that was not touch
 
 Pick the deepest review available, in this order:
 
-1. A caller-tracing review skill if one is installed (for example `deep-review`): it reads every
+1. A caller-tracing review skill if one is installed (the `deep-review` plugin in this marketplace): it reads every
    caller of the changed contracts, checks the siblings, reconciles prior threads per SHA, and has a
    clean-context verifier drop findings it cannot prove. Use it on any MR past its second review round
    or with more than a few hundred changed lines.
