@@ -190,6 +190,29 @@ Say in the report that freeze mode is on and why (the round number, or the fix-o
 Everything else gets a reply with the base comparison and, when the gap matters, a ticket. No push for a
 round that has no qualifying fix.
 
+**Telling a real bug from a frozen one.** Freeze changes when a bug is fixed, not whether: a serious
+regression is fixed in any round. Ask these in order and stop at the first that decides:
+
+| # | Question | How to check | If yes |
+|---|---|---|---|
+| 1 | Does the base fail the same way? | Walk the scenario on `origin/<base>` | Pre-existing: ticket, any round |
+| 2 | Is wrong data saved or sent out (order, ERP, invoice, stock), or does the app crash? | Follow the path to the payload or the write | Fix, even in freeze mode |
+| 3 | Is it silent, so the user cannot notice it before it is saved? | Would anything on screen show it? | Treat as row 2: fix |
+| 4 | Is the path realistic? | Feature gates, how many orgs have them, steps to reach it | Rare, visible and recoverable: ticket |
+
+Anything visible and recoverable (a false warning, an extra confirmation, a label the user can correct)
+is a ticket once freeze mode is on. In a gray zone, such as a wrong quantity the user will probably but
+not certainly notice, ask the user: whether it is acceptable is a product call. With no answer, fix it
+when the wrong data would be silent and ticket it when it would be visible.
+
+A row-2 fix in freeze mode still follows rule 3 above: restore the base or add the smallest guard. A
+crash fixed with a new fallback flow is how the next round starts.
+
+Frozen does not mean dropped. Every frozen comment gets a ticket with its severity, and step 9 lists them
+under "Known gaps" in the PR description, so the human approver sees them and can ask for any to be fixed
+before merge. Bugs no one flags are not found by more bot rounds either; the cold review in step 5, the
+feature's invariant tests and manual QA are what catch those.
+
 **Prefer the base over a new design.** When a fix you made in an earlier round has now drawn its own
 comment, first ask whether reverting that path to the base behaviour (and ticketing the original gap)
 ends the chain. Patching the patch is how one fix becomes four rounds.
@@ -368,7 +391,8 @@ The threads are not the only record a reviewer reads. After the replies:
 
 - **Update the MR/PR description** when this round changed behaviour, tests, or open questions: the
   summary bullet for the new behaviour, the test list and counts, the red-then-green proof, and every
-  ticket filed this round under open questions or follow-ups. A description that still lists last
+  ticket filed this round under open questions or follow-ups. In freeze mode, list each frozen comment
+  under "Known gaps" with its ticket and a one-line outcome, so the approver can decide on it. A description that still lists last
   round's counts tells the reviewer the tests were not rerun.
 - **Comment on the ticket** if the user wants the tracker kept current: what was fixed (with SHAs),
   what was ticketed instead, and anything still blocking.
