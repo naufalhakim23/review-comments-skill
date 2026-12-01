@@ -1,6 +1,6 @@
 ---
 name: review-comments
-description: Pull review comments from a GitLab MR or GitHub PR, verify each one against the current code, fix what is real, clean up the comments in the touched files, then commit, push, and reply on the threads. Use when the user says "check the MR comments", "handle the PR review", or pastes an MR/PR URL with review feedback on it. Checks each valid finding against the base branch so only regressions are fixed and pre-existing defects are ticketed, runs a cold review (deep-review or /code-review) over the same branch to catch what the bot missed, and updates the PR description after the push. Distinct from /code-review, which reviews a diff from scratch and leaves no replies.
+description: Pull review comments from a GitLab MR or GitHub PR, verify each one against the current code, fix what is real, clean up the comments in the touched files, then commit, push, and reply on the threads. Use when the user says "check the MR comments", "handle the PR review", or pastes an MR/PR URL with review feedback on it. Checks each valid finding against the base branch so only regressions are fixed and pre-existing defects are ticketed, switches to freeze mode from the third round or on the first fix-on-fix thread so the bot loop ends, runs a cold review (deep-review or /code-review) over the same branch to catch what the bot missed, and updates the PR description after the push. Distinct from /code-review, which reviews a diff from scratch and leaves no replies.
 ---
 
 # Review comments — verify, fix, commit, push, reply
@@ -155,22 +155,86 @@ Check the tracker for an existing ticket before filing one. In the reply, quote 
 the behaviour, so the reviewer can check it without rerunning your analysis.
 
 When the fix for a regression also closes a pre-existing defect at the same root (one shared function,
-one predicate), fix the root and say so. That is cheaper than a ticket plus a later change to the same
-lines.
+one predicate), fix the root and say so, but only when that fix touches the same lines and adds no new
+behaviour. A pre-existing gap that needs a new fallback, a new message or a new code path is a ticket,
+even when it sits next to the regression. Outside freeze mode this saves a ticket; inside freeze mode
+(below) the exception does not apply.
 
-### The review loop has a stop rule
+### Freeze mode: how the review loop ends
 
-Every push triggers a fresh bot review, and each fix exposes the next edge case. When rounds keep coming,
-the base-branch check above is what ends the loop: fix only regressions, ticket the rest, push once per
-round, and when several findings share one root cause, land one structural fix for the family instead of
-one patch per comment. When the regression list is empty, tell the user it is time for a human approval
-rather than another round.
+Every push triggers a fresh bot review of the whole branch, and each fix is new code for the bot to
+compare against the base. Left alone, that loop does not converge: on one real MR it ran 25 rounds, and
+most of the later ones were edge cases in the previous rounds' own fixes. Freeze mode is the stop rule,
+and it is not optional once it triggers.
+
+**It triggers when either is true:**
+
+- This is the third review round or later. Count the bot's review submissions on the MR
+  (`gh api repos/O/R/pulls/N/reviews`, or the bot's notes on GitLab).
+- Any thread points at a line that an earlier review-fix commit wrote, meaning the bot is now reviewing
+  your fixes instead of the feature. Check with `git blame -L <line>,<line> HEAD -- <path>`: if the
+  commit is one you pushed after the first bot review on this MR, the comment is a fix-on-fix.
+
+Say in the report that freeze mode is on and why (the round number, or the fix-on-fix thread).
+
+**In freeze mode, a comment gets code only when all of these hold:**
+
+1. It is a regression against the base, per the table above.
+2. Its outcome is data loss, a crash, a wrong total or quantity reaching an order or an ERP, or a
+   security hole. A misleading warning, an extra confirmation, a cosmetic label or an awkward state the
+   user can still correct is not enough.
+3. The fix restores the base behaviour on that path, or is the smallest guard that blocks the bad
+   outcome. A new fallback, a new message flow, a new conversion or any other new behaviour is not a
+   freeze-mode fix; it gets a ticket and a reply.
+
+Everything else gets a reply with the base comparison and, when the gap matters, a ticket. No push for a
+round that has no qualifying fix.
+
+**Telling a real bug from a frozen one.** Freeze changes when a bug is fixed, not whether: a serious
+regression is fixed in any round. Ask these in order and stop at the first that decides:
+
+| # | Question | How to check | If yes |
+|---|---|---|---|
+| 1 | Does the base fail the same way? | Walk the scenario on `origin/<base>` | Pre-existing: ticket, any round |
+| 2 | Is wrong data saved or sent out (order, ERP, invoice, stock), or does the app crash? | Follow the path to the payload or the write | Fix, even in freeze mode |
+| 3 | Is it silent, so the user cannot notice it before it is saved? | Would anything on screen show it? | Treat as row 2: fix |
+| 4 | Is the path realistic? | Feature gates, how many orgs have them, steps to reach it | Rare, visible and recoverable: ticket |
+
+Anything visible and recoverable (a false warning, an extra confirmation, a label the user can correct)
+is a ticket once freeze mode is on. In a gray zone, such as a wrong quantity the user will probably but
+not certainly notice, ask the user: whether it is acceptable is a product call. With no answer, fix it
+when the wrong data would be silent and ticket it when it would be visible.
+
+A row-2 fix in freeze mode still follows rule 3 above: restore the base or add the smallest guard. A
+crash fixed with a new fallback flow is how the next round starts.
+
+Frozen does not mean dropped. Every frozen comment gets a ticket with its severity, and step 9 lists them
+under "Known gaps" in the PR description, so the human approver sees them and can ask for any to be fixed
+before merge. Bugs no one flags are not found by more bot rounds either; the cold review in step 5, the
+feature's invariant tests and manual QA are what catch those.
+
+**Prefer the base over a new design.** When a fix you made in an earlier round has now drawn its own
+comment, first ask whether reverting that path to the base behaviour (and ticketing the original gap)
+ends the chain. Patching the patch is how one fix becomes four rounds.
+
+**Look for the design root.** When fix-on-fix comments keep landing in the same area, the cause is
+usually one fact the code infers from data shape instead of storing (null vs undefined vs 0 vs `''`
+meaning different things), and every reader of that fact becomes a bug site. Say so in the report and
+propose a follow-up ticket that makes the state explicit. Do not do that redesign inside the review loop.
+
+**Hand over.** When a round has no qualifying fix, tell the user it is time for a human approval, not
+another round, and list what was ticketed so the approver sees the known gaps.
 
 ## 4. Fix what is real
 
 Root cause over symptom, shortest diff that actually holds, one runnable check
 behind non-trivial logic. Then verify for the stack you touched (build, tests, lint, typecheck) before
 claiming anything. A fix nobody ran is not a fix.
+
+Before writing the fix, name what the code does on the base for that path. A fix that matches the base
+behaviour adds no new surface. A fix that does something neither the base nor the MR did before (a new
+fallback, a new message, a new conversion) is new behaviour, and the next round will review it. Outside
+freeze mode, say so in the report; inside freeze mode, it is a ticket, not a fix (step 3).
 
 **Every new check must be seen failing without the fix.** Stash the source (`git stash push -- <source dirs>`),
 rerun that one example, confirm it goes red, `git stash pop`. A green test proves nothing about whether
@@ -228,6 +292,11 @@ With `deep-review`, pick the level by round, so later rounds stay cheap without 
 
 Let deep-review raise the level itself when the round touches a risk area or finds a P1; that rule
 lives in the skill, not here.
+
+In freeze mode, the cold review is the bot's next round run early. Point it at this question: "for every
+path this round's diff touches, what does the base do differently, and does any difference reach data
+loss, a crash or a wrong quantity?" A finding it raises on your own fix is a reason to make that fix
+smaller or revert it to the base, not to add another patch.
 
 Treat its output exactly like a bot comment — verify each finding against the code before acting, and
 put each confirmed one through the base-branch check in step 3 too.
@@ -322,7 +391,8 @@ The threads are not the only record a reviewer reads. After the replies:
 
 - **Update the MR/PR description** when this round changed behaviour, tests, or open questions: the
   summary bullet for the new behaviour, the test list and counts, the red-then-green proof, and every
-  ticket filed this round under open questions or follow-ups. A description that still lists last
+  ticket filed this round under open questions or follow-ups. In freeze mode, list each frozen comment
+  under "Known gaps" with its ticket and a one-line outcome, so the approver can decide on it. A description that still lists last
   round's counts tells the reviewer the tests were not rerun.
 - **Comment on the ticket** if the user wants the tracker kept current: what was fixed (with SHAs),
   what was ticketed instead, and anything still blocking.
@@ -330,8 +400,11 @@ The threads are not the only record a reviewer reads. After the replies:
 
 ## 10. Report back
 
-Group by verdict (already handled / fixed now / pre-existing / not a regression / not valid), one line
-each, with SHAs and ticket ids. List the cold-review findings separately, since no thread covers them
+Open with the round number and whether freeze mode is on, and count how many of this round's threads
+were fix-on-fix. A rising fix-on-fix count is the signal to stop and hand over.
+
+Group by verdict (already handled / fixed now / pre-existing / not a regression / not valid / frozen:
+replied and ticketed), one line each, with SHAs and ticket ids. List the cold-review findings separately, since no thread covers them
 and the reviewer will not see them explained anywhere else. Then state what you actually ran to verify
 (exact commands and results, including what failed for environmental reasons), and what the comment
 pass deleted or collapsed.

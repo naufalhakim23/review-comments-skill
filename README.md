@@ -40,9 +40,12 @@ With no URL, the skill derives the target from the current branch.
 Replies come after the push. A reply citing a SHA nobody can open is worse than no reply.
 Resolving threads stays a human decision.
 
-Review bots produce a new round on every push. The base-branch check is the stop rule: fix only what
-the branch made worse, ticket what the base already does, push once per round, and hand over to a human
-approver once the regression list is empty.
+Review bots produce a new round on every push, and each fix is new code for the next round to review.
+Freeze mode ends that loop. It turns on from the third round, or as soon as a thread points at a line an
+earlier review fix wrote. In freeze mode a comment gets code only when it is a regression against the
+base that reaches data loss, a crash or a wrong quantity, and the fix restores the base behaviour or is
+the smallest guard. Everything else is replied to and ticketed, and once a round has nothing to fix the
+skill hands over to a human approver.
 
 Stacked MRs are handled explicitly: when a chained branch gets a finding on a file its parent owns, the
 fix is committed on the parent, then merged forward, so both MRs carry it.
