@@ -1,11 +1,18 @@
 # review-comments
 
-A Claude Code skill for handling review feedback on a GitLab MR or a GitHub PR.
+**Stop the AI review loop.**
 
-A review bot leaves comments. Some are already fixed, some are real, some are stale or wrong. This
-skill decides which is which by reading the current code, checks each real finding against the base
-branch so only regressions get fixed here, runs a cold review on top, cleans up the comments in the
-touched files, then commits, pushes, replies on the threads, and brings the PR description up to date.
+One real merge request went through 25 rounds of AI review. Every push triggered a new review, and most
+of the later comments were about edge cases in the fixes for earlier comments.
+
+This Claude Code skill handles review comments on GitHub PRs and GitLab MRs, and knows when to stop:
+
+- **Checks before it fixes.** Each comment is verified against your current code, then against the base
+  branch. Only problems your branch introduced get fixed here. Older ones get a ticket.
+- **Freezes the loop.** From the third round, or once the bot starts reviewing your fixes, only serious
+  regressions get code: data loss, a crash, wrong saved data or a security hole.
+- **Closes the round.** It tests, commits, pushes, and replies on each thread with the commit or ticket.
+  Resolving threads and approving the merge stay with you.
 
 ## Install
 
@@ -19,6 +26,20 @@ touched files, then commits, pushes, replies on the threads, and brings the PR d
 
 Paste an MR/PR URL with review feedback on it, or say "check the MR comments" / "handle the PR review".
 With no URL, the skill derives the target from the current branch.
+
+## Freeze mode
+
+A bot reviews every push, and every fix is new code for it to review. Freeze mode is the stop rule.
+
+It turns on when either is true:
+
+- this is the third review round or later
+- a comment points at a line that an earlier review fix wrote
+
+After that, a comment gets code only if it is a serious regression against the base branch, and the fix
+restores the base behaviour or is the smallest guard. Everything else gets a reply, plus a ticket when it
+matters, listed under "Known gaps" in the PR description. When a round has nothing left to fix, the skill
+hands over to a human approver.
 
 ## Flow
 
@@ -39,13 +60,6 @@ With no URL, the skill derives the target from the current branch.
 
 Replies come after the push. A reply citing a SHA nobody can open is worse than no reply.
 Resolving threads stays a human decision.
-
-Review bots produce a new round on every push, and each fix is new code for the next round to review.
-Freeze mode ends that loop. It turns on from the third round, or as soon as a thread points at a line an
-earlier review fix wrote. In freeze mode a comment gets code only when it is a regression against the
-base that reaches data loss, a crash or a wrong quantity, and the fix restores the base behaviour or is
-the smallest guard. Everything else is replied to and ticketed, and once a round has nothing to fix the
-skill hands over to a human approver.
 
 Stacked MRs are handled explicitly: when a chained branch gets a finding on a file its parent owns, the
 fix is committed on the parent, then merged forward, so both MRs carry it.
