@@ -1,10 +1,9 @@
 {
   "name": "review-comments",
   "description": "Verify MR/PR review comments against the current code, fix what is real, then commit, push, and reply on the threads. Bundles a fallback code-review skill.",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "author": {
-    "name": "naufalhakim23",
-    "email": "naufal.hakim@edukita.com"
+    "name": "naufalhakim23"
   },
   "homepage": "https://github.com/naufalhakim23/review-comments-skill",
   "license": "MIT"

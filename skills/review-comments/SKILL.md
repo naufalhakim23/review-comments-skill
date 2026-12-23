@@ -180,7 +180,7 @@ Say in the report that freeze mode is on and why (the round number, or the fix-o
 **In freeze mode, a comment gets code only when all of these hold:**
 
 1. It is a regression against the base, per the table above.
-2. Its outcome is data loss, a crash, a wrong total or quantity reaching an order or an ERP, or a
+2. Its outcome is data loss, a crash, wrong data saved or sent to another system, or a
    security hole. A misleading warning, an extra confirmation, a cosmetic label or an awkward state the
    user can still correct is not enough.
 3. The fix restores the base behaviour on that path, or is the smallest guard that blocks the bad
@@ -196,12 +196,12 @@ regression is fixed in any round. Ask these in order and stop at the first that 
 | # | Question | How to check | If yes |
 |---|---|---|---|
 | 1 | Does the base fail the same way? | Walk the scenario on `origin/<base>` | Pre-existing: ticket, any round |
-| 2 | Is wrong data saved or sent out (order, ERP, invoice, stock), or does the app crash? | Follow the path to the payload or the write | Fix, even in freeze mode |
+| 2 | Is wrong data saved or sent out (a database row, a payment, an API call), or does the app crash? | Follow the path to the payload or the write | Fix, even in freeze mode |
 | 3 | Is it silent, so the user cannot notice it before it is saved? | Would anything on screen show it? | Treat as row 2: fix |
 | 4 | Is the path realistic? | Feature gates, how many orgs have them, steps to reach it | Rare, visible and recoverable: ticket |
 
 Anything visible and recoverable (a false warning, an extra confirmation, a label the user can correct)
-is a ticket once freeze mode is on. In a gray zone, such as a wrong quantity the user will probably but
+is a ticket once freeze mode is on. In a gray zone, such as a wrong value the user will probably but
 not certainly notice, ask the user: whether it is acceptable is a product call. With no answer, fix it
 when the wrong data would be silent and ticket it when it would be visible.
 
@@ -295,7 +295,7 @@ lives in the skill, not here.
 
 In freeze mode, the cold review is the bot's next round run early. Point it at this question: "for every
 path this round's diff touches, what does the base do differently, and does any difference reach data
-loss, a crash or a wrong quantity?" A finding it raises on your own fix is a reason to make that fix
+loss, a crash or wrong saved data?" A finding it raises on your own fix is a reason to make that fix
 smaller or revert it to the base, not to add another patch.
 
 Treat its output exactly like a bot comment — verify each finding against the code before acting, and
@@ -316,8 +316,8 @@ branch:
   the constraint, the surprise, the thing the next reader would otherwise have to git-blame for.
 - **Robotic → humanize.** Write it the way an engineer explains it to the person sitting next to them.
 - **Already humanized → make it engineer-friendly.** Name the actual mechanism, job, scope, or column.
-  "handles edge case" is worth nothing; "RemoveExpiredEnrollmentJob drops the join when a subscription
-  lapses" is worth the line.
+  "handles edge case" is worth nothing; "ExpireSessionsJob deletes the row before the client
+  refreshes" is worth the line.
 - **One line maximum wherever it fits.** Collapse a three-line paragraph into one dense sentence. Two
   lines only when compressing further would drop a fact the reader needs. Long lines beat stacked ones
   as long as the linter allows it.

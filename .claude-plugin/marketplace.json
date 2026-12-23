@@ -2,8 +2,7 @@
   "name": "review-comments-marketplace",
   "description": "Claude Code plugins for handling code review: verify and answer review-bot comments, and review a change past its diff.",
   "owner": {
-    "name": "naufalhakim23",
-    "email": "naufal.hakim@edukita.com"
+    "name": "naufalhakim23"
   },
   "plugins": [
     {
